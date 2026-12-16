@@ -18,15 +18,21 @@ jobs:
           php-version: ${{ matrix.php }}
           extensions: openssl, sodium
           coverage: none
+          tools: ${{ matrix.php == '8.5' && 'composer:v2, pint:1.33.0' || 'composer:v2' }}
       - name: Validate composer.json
         run: composer validate --strict
       - name: Install dependencies
-        run: composer install --prefer-dist --no-progress
+        env:
+          FLUENT_ASSERTIONS_VERSION: ${{ (matrix.php == '8.4' || matrix.php == '8.5') && '^13' || '^12' }}
+        run: composer update --with "k2gl/phpunit-fluent-assertions:$FLUENT_ASSERTIONS_VERSION" --prefer-dist --no-progress
+      - name: Audit dependencies
+        run: composer audit --locked
       - name: Run tests
         run: composer test
       - name: PHPStan
         run: composer phpstan
       - name: Coding standards
+        if: matrix.php == '8.5'
         run: composer cs
 
       - name: No native assertions in tests
