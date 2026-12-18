@@ -150,6 +150,10 @@ Everything thrown implements `K2gl\Tuf\Exception\TufException`:
 - `DownloadException` — a file could not be fetched.
 - `RepositoryException` — metadata is malformed or otherwise inconsistent.
 
+## Further reading
+
+- [Managing verified root rotation](docs/managing-trusted-root.md)
+
 ## License
 
 MIT — see [LICENSE](LICENSE). An independent, clean-room implementation of the
