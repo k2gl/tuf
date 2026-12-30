@@ -236,6 +236,49 @@ final class TrustedMetadataSetTest extends TestCase
         fact(static fn () => $set->updateTargets($repo->targetsDoc()))->throws(ExpiredMetadataException::class);
     }
 
+    public function testDelegatedTargetsMustHaveTheirOwnUnexpiredMetadata(): void
+    {
+        $repo = new RepoBuilder;
+        $key = SigningKey::generate();
+        $set = new TrustedMetadataSet($repo->rootDoc());
+        $set->updateTimestamp(Meta::document([
+            '_type' => 'timestamp',
+            'spec_version' => '1.0.0',
+            'version' => 1,
+            'expires' => $repo->timestampExpires,
+            'meta' => ['snapshot.json' => ['version' => 1]],
+        ], $repo->timestampKey));
+        $set->updateSnapshot(Meta::document([
+            '_type' => 'snapshot',
+            'spec_version' => '1.0.0',
+            'version' => 1,
+            'expires' => $repo->snapshotExpires,
+            'meta' => ['targets.json' => ['version' => 1], 'packages.json' => ['version' => 1]],
+        ], $repo->snapshotKey));
+        $set->updateTargets(Meta::document([
+            '_type' => 'targets',
+            'spec_version' => '1.0.0',
+            'version' => 1,
+            'expires' => $repo->targetsExpires,
+            'targets' => $repo->targets,
+            'delegations' => [
+                'keys' => [$key->keyid => $key->keyObject()],
+                'roles' => [[
+                    'name' => 'packages',
+                    'keyids' => [$key->keyid],
+                    'threshold' => 1,
+                    'paths' => ['packages/*'],
+                    'terminating' => false,
+                ]],
+            ],
+        ], $repo->targetsKey));
+        $repo->targetsExpires = '2000-01-01T00:00:00Z';
+        $expired = $repo->targetsDoc($key);
+
+        fact(static fn () => $set->updateDelegatedTargets($expired, 'packages', 'targets'))->throws(ExpiredMetadataException::class);
+        fact($set->targets('packages'))->null();
+    }
+
     public function testTargetsVersionMustMatchSnapshot(): void
     {
         $repo = new RepoBuilder;
