@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Reject expired top-level and delegated targets metadata.
+- Preserve rollback checks across successive refreshes on the same `Updater`.
+
+Thanks to Dickson Wu (SEAL & CertiK) for reporting both issues and co-authoring
+the regression tests for repeated refresh and targets expiry.
+
 ## 1.2.0
 
 - **Expose the trusted root's raw bytes.** `TrustedMetadataSet::rootBytes()` and

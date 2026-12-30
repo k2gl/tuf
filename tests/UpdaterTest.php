@@ -67,6 +67,64 @@ final class UpdaterTest extends \PHPUnit\Framework\TestCase
         fact(static fn () => $updater->refresh())->throws(ExpiredMetadataException::class);
     }
 
+    public function testNewTimestampCannotRollBackSnapshot(): void
+    {
+        $repo = new RepoBuilder;
+        $repo->snapshotVersion = 2;
+        $fetcher = $this->publish($repo);
+        $updater = new Updater($repo->rootDoc(), self::META_URL, self::TARGET_URL, $fetcher);
+        $updater->refresh();
+
+        $repo->timestampVersion++;
+        $repo->snapshotVersion = 1;
+        $this->publish($repo, $fetcher);
+
+        fact(static fn () => $updater->refresh())->throws(BadVersionException::class);
+    }
+
+    public function testNewSnapshotCannotRollBackTargetsAfterAnUnchangedRefresh(): void
+    {
+        $repo = new RepoBuilder;
+        $repo->targetsVersion = 2;
+        $fetcher = $this->publish($repo);
+        $updater = new Updater($repo->rootDoc(), self::META_URL, self::TARGET_URL, $fetcher);
+        $updater->refresh();
+        $updater->refresh();
+
+        $repo->timestampVersion++;
+        $repo->snapshotVersion++;
+        $repo->targetsVersion = 1;
+        $this->publish($repo, $fetcher);
+
+        fact(static fn () => $updater->refresh())->throws(BadVersionException::class);
+
+        $repo->targetsVersion = 3;
+        $this->publish($repo, $fetcher);
+        $updater->refresh();
+        fact($updater->getTargetInfo('trusted_root.json'))->notNull();
+    }
+
+    public function testTimestampKeyRotationResetsVersionHistoryAndKeepsTheNewRoot(): void
+    {
+        $repo = new RepoBuilder;
+        $repo->timestampVersion = 4;
+        $fetcher = $this->publish($repo);
+        $updater = new Updater($repo->rootDoc(), self::META_URL, self::TARGET_URL, $fetcher);
+        $updater->refresh();
+
+        $repo->rootVersion++;
+        $repo->timestampKey = SigningKey::generate();
+        $repo->timestampVersion = 1;
+        $root = $repo->rootDoc();
+        $fetcher->put(self::META_URL . '/2.root.json', $root);
+        $this->publish($repo, $fetcher);
+        $updater->refresh();
+
+        $fetcher->put(self::META_URL . '/2.root.json', 'already consumed');
+        $updater->refresh();
+        fact($updater->getTrustedRootBytes())->is($root);
+    }
+
     public function testRefreshAppliesRootRotation(): void
     {
         $repo = new RepoBuilder;

@@ -56,7 +56,8 @@ final class Updater
      */
     public function refresh(): void
     {
-        $set = new TrustedMetadataSet($this->trustedRoot, $this->referenceTime);
+        $set = $this->trusted?->nextRefresh($this->referenceTime)
+            ?? new TrustedMetadataSet($this->trustedRoot, $this->referenceTime);
         $this->loadRoot($set);
         $this->loadTimestamp($set);
         $this->loadSnapshot($set);

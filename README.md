@@ -128,6 +128,11 @@ $updater->refresh();
 file_put_contents($localRootPath, $updater->getTrustedRootBytes());
 ```
 
+Reuse the same `Updater` for successive refreshes. It retains trusted timestamp
+and snapshot versions for rollback checks. Saving only `root.json` preserves
+root rotations. A new client initialized from that file starts with no history
+of previously accepted timestamp, snapshot or targets versions.
+
 ## Lower-level API
 
 For advanced or fully offline use, `TrustedMetadataSet` is the verification core

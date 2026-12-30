@@ -26,9 +26,8 @@ use LogicException;
  * It performs no I/O. A caller (typically {@see Updater}) is responsible for
  * fetching bytes and feeding them here in the right order: root updates first
  * (zero or more), then timestamp, then snapshot, then targets and any
- * delegated targets. Updating root after timestamp is rejected, which is what
- * structurally recovers from timestamp/snapshot key rotation: a refresh always
- * re-fetches timestamp and snapshot after the root chain settles.
+ * delegated targets. A new refresh carries forward the trusted versions for
+ * rollback checks, unless the timestamp or snapshot keys rotate (5.3.11).
  *
  * Expiry is checked against a fixed reference time captured at construction, so
  * a long refresh cannot be tricked by the clock advancing mid-flight. Following
@@ -44,6 +43,8 @@ final class TrustedMetadataSet
     private string $rootBytes;
     private ?Timestamp $timestamp = null;
     private ?Snapshot $snapshot = null;
+    private ?Timestamp $previousTimestamp = null;
+    private ?Snapshot $previousSnapshot = null;
 
     /** @var array<string, Targets> delegated role name => trusted targets ("targets" is the top role) */
     private array $targets = [];
@@ -54,6 +55,16 @@ final class TrustedMetadataSet
     {
         $this->referenceTime = $referenceTime ?? new DateTimeImmutable('now', new DateTimeZone('UTC'));
         $this->loadTrustedRoot($rootBytes);
+    }
+
+    /** Begin a fresh workflow with the last root and rollback checks from the prior update. */
+    public function nextRefresh(?DateTimeImmutable $referenceTime = null): self
+    {
+        $next = new self($this->rootBytes, $referenceTime);
+        $next->previousTimestamp = $this->timestamp ?? $this->previousTimestamp;
+        $next->previousSnapshot = $this->snapshot ?? $this->previousSnapshot;
+
+        return $next;
     }
 
     public function root(): Root
@@ -117,6 +128,18 @@ final class TrustedMetadataSet
 
         // Signed by a threshold of its own (new) keys.
         $newRoot->verifyDelegate('root', $metadata);
+
+        foreach (['timestamp', 'snapshot'] as $role) {
+            $oldIds = $this->root->role($role)->keyids;
+            $newIds = $newRoot->role($role)->keyids;
+
+            if (array_diff($oldIds, $newIds) !== [] || array_diff($newIds, $oldIds) !== []) {
+                $this->previousTimestamp = null;
+                $this->previousSnapshot = null;
+
+                break;
+            }
+        }
         $this->root = $newRoot;
         $this->rootBytes = $rootBytes;
 
@@ -146,13 +169,19 @@ final class TrustedMetadataSet
         }
         $this->root->verifyDelegate('timestamp', $metadata);
 
-        if ($this->timestamp !== null) {
-            if ($newTimestamp->version < $this->timestamp->version) {
+        $trusted = $this->timestamp ?? $this->previousTimestamp;
+
+        if ($trusted !== null) {
+            if ($newTimestamp->version < $trusted->version) {
                 throw new BadVersionException('Timestamp version rolled back.');
             }
 
-            if ($newTimestamp->snapshotMeta->version < $this->timestamp->snapshotMeta->version) {
+            if ($newTimestamp->snapshotMeta->version < $trusted->snapshotMeta->version) {
                 throw new BadVersionException('Timestamp points at an older snapshot.');
+            }
+
+            if ($newTimestamp->version === $trusted->version) {
+                $newTimestamp = $trusted;
             }
         }
         $this->timestamp = $newTimestamp;
@@ -197,8 +226,10 @@ final class TrustedMetadataSet
             ));
         }
 
-        if ($this->snapshot !== null) {
-            foreach ($this->snapshot->meta as $filename => $trustedMeta) {
+        $priorSnapshot = $this->snapshot ?? $this->previousSnapshot;
+
+        if ($priorSnapshot !== null) {
+            foreach ($priorSnapshot->meta as $filename => $trustedMeta) {
                 $candidate = $newSnapshot->metaFor($filename);
 
                 if ($candidate === null) {
@@ -258,6 +289,10 @@ final class TrustedMetadataSet
                 $roleName,
                 $newTargets->version,
             ));
+        }
+
+        if ($newTargets->isExpired($this->referenceTime)) {
+            throw new ExpiredMetadataException(\sprintf('Targets metadata for "%s" is expired.', $roleName));
         }
         $this->targets[$roleName] = $newTargets;
 
