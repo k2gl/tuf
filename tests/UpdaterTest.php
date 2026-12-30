@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace K2gl\Tuf\Tests;
 
+use K2gl\Tuf\Exception\BadVersionException;
+use K2gl\Tuf\Exception\ExpiredMetadataException;
 use K2gl\Tuf\Exception\LengthOrHashMismatchException;
 use K2gl\Tuf\Tests\Support\LocalFetcher;
 use K2gl\Tuf\Tests\Support\Meta;
 use K2gl\Tuf\Tests\Support\RepoBuilder;
 use K2gl\Tuf\Tests\Support\SigningKey;
 use K2gl\Tuf\Updater;
+use DateTimeImmutable;
 use LogicException;
 
 use function K2gl\PHPUnitFluentAssertions\fact;
@@ -33,6 +36,35 @@ final class UpdaterTest extends \PHPUnit\Framework\TestCase
         fact($info->length)->is(3);
 
         fact($updater->downloadTarget($info))->is(self::TARGET_CONTENT);
+    }
+
+    public function testRefreshRejectsAnOlderTimestampOnTheSameUpdater(): void
+    {
+        $repo = new RepoBuilder;
+        $repo->timestampVersion = 4;
+        $fetcher = $this->publish($repo);
+        $updater = new Updater($repo->rootDoc(), self::META_URL, self::TARGET_URL, $fetcher);
+        $updater->refresh();
+
+        $repo->timestampVersion = 1;
+        $this->publish($repo, $fetcher);
+
+        fact(static fn () => $updater->refresh())->throws(BadVersionException::class);
+    }
+
+    public function testRefreshRejectsTargetsExpiringAtTheStartOfTheUpdate(): void
+    {
+        $repo = new RepoBuilder;
+        $repo->targetsExpires = '2026-01-01T00:00:00Z';
+        $updater = new Updater(
+            $repo->rootDoc(),
+            self::META_URL,
+            self::TARGET_URL,
+            $this->publish($repo),
+            new DateTimeImmutable($repo->targetsExpires),
+        );
+
+        fact(static fn () => $updater->refresh())->throws(ExpiredMetadataException::class);
     }
 
     public function testRefreshAppliesRootRotation(): void
@@ -119,10 +151,10 @@ final class UpdaterTest extends \PHPUnit\Framework\TestCase
         fact(static fn () => $updater->getTargetInfo('trusted_root.json'))->throws(LogicException::class);
     }
 
-    /** Publish a consistent-snapshot repository for the builder into a fresh fetcher. */
-    private function publish(RepoBuilder $repo): LocalFetcher
+    /** Publish a consistent-snapshot repository for the builder. */
+    private function publish(RepoBuilder $repo, ?LocalFetcher $fetcher = null): LocalFetcher
     {
-        $fetcher = new LocalFetcher;
+        $fetcher ??= new LocalFetcher;
         $fetcher->put(self::META_URL . '/timestamp.json', $repo->timestampDoc());
         $fetcher->put(self::META_URL . '/' . $repo->snapshotVersion . '.snapshot.json', $repo->snapshotDoc());
         $fetcher->put(self::META_URL . '/' . $repo->targetsVersion . '.targets.json', $repo->targetsDoc());
