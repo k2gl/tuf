@@ -50,6 +50,24 @@ final class Updater
     }
 
     /**
+     * Resume from the last successful refresh. The state is a local trust
+     * anchor and must come from protected storage for this repository.
+     */
+    public static function fromTrustedState(
+        string $trustedState,
+        string $metadataBaseUrl,
+        string $targetBaseUrl,
+        Fetcher $fetcher,
+        ?DateTimeImmutable $referenceTime = null,
+    ): self {
+        $set = TrustedMetadataSet::fromTrustedState($trustedState, $referenceTime);
+        $updater = new self($set->rootBytes(), $metadataBaseUrl, $targetBaseUrl, $fetcher, $referenceTime);
+        $updater->trusted = $set;
+
+        return $updater;
+    }
+
+    /**
      * Refresh the trusted top-level metadata. Performs the full client workflow
      * and leaves the updater ready to answer target queries. Throws on any
      * verification failure.
@@ -74,6 +92,12 @@ final class Updater
     public function getTrustedRootBytes(): string
     {
         return $this->requireRefreshed()->rootBytes();
+    }
+
+    /** Save atomically after refresh() and pass the bytes to fromTrustedState() on restart. */
+    public function getTrustedStateBytes(): string
+    {
+        return $this->requireRefreshed()->trustedStateBytes();
     }
 
     /**
@@ -253,6 +277,10 @@ final class Updater
 
     private function requireRefreshed(): TrustedMetadataSet
     {
-        return $this->trusted ?? throw new LogicException('Call refresh() before querying targets.');
+        if ($this->trusted === null || $this->trusted->targets() === null) {
+            throw new LogicException('Call refresh() before querying targets.');
+        }
+
+        return $this->trusted;
     }
 }

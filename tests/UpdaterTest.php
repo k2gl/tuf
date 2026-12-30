@@ -7,6 +7,8 @@ namespace K2gl\Tuf\Tests;
 use K2gl\Tuf\Exception\BadVersionException;
 use K2gl\Tuf\Exception\ExpiredMetadataException;
 use K2gl\Tuf\Exception\LengthOrHashMismatchException;
+use K2gl\Tuf\Exception\RepositoryException;
+use K2gl\Tuf\Exception\UnsignedMetadataException;
 use K2gl\Tuf\Tests\Support\LocalFetcher;
 use K2gl\Tuf\Tests\Support\Meta;
 use K2gl\Tuf\Tests\Support\RepoBuilder;
@@ -123,6 +125,96 @@ final class UpdaterTest extends \PHPUnit\Framework\TestCase
         $fetcher->put(self::META_URL . '/2.root.json', 'already consumed');
         $updater->refresh();
         fact($updater->getTrustedRootBytes())->is($root);
+    }
+
+    public function testRestartKeepsTheLastSuccessfulVersionsUntilANewerRefreshSucceeds(): void
+    {
+        $repo = new RepoBuilder;
+        $repo->timestampVersion = 4;
+        $repo->snapshotVersion = 3;
+        $repo->targetsVersion = 2;
+        $fetcher = $this->publish($repo);
+        $updater = new Updater($repo->rootDoc(), self::META_URL, self::TARGET_URL, $fetcher);
+        $updater->refresh();
+        $state = $updater->getTrustedStateBytes();
+        $restarted = Updater::fromTrustedState($state, self::META_URL, self::TARGET_URL, $fetcher);
+        fact(static fn () => $restarted->getTargetInfo('trusted_root.json'))->throws(LogicException::class);
+
+        $repo->timestampVersion = 3;
+        $this->publish($repo, $fetcher);
+        fact(static fn () => $restarted->refresh())->throws(BadVersionException::class);
+
+        $repo->timestampVersion = 5;
+        $repo->snapshotVersion = 2;
+        $this->publish($repo, $fetcher);
+        fact(static fn () => $restarted->refresh())->throws(BadVersionException::class);
+
+        $repo->snapshotVersion = 4;
+        $repo->targetsVersion = 1;
+        $this->publish($repo, $fetcher);
+        fact(static fn () => $restarted->refresh())->throws(BadVersionException::class);
+
+        $repo->targetsVersion = 3;
+        $this->publish($repo, $fetcher);
+        $restarted->refresh();
+        fact($restarted->getTargetInfo('trusted_root.json'))->notNull();
+        fact($restarted->getTrustedStateBytes())->not($state);
+    }
+
+    public function testRestartKeepsExpiredHistoryUntilFreshMetadataArrives(): void
+    {
+        $repo = new RepoBuilder;
+        $repo->timestampVersion = 2;
+        $repo->timestampExpires = $repo->snapshotExpires = '2026-01-02T00:00:00Z';
+        $fetcher = $this->publish($repo);
+        $updater = new Updater(
+            $repo->rootDoc(),
+            self::META_URL,
+            self::TARGET_URL,
+            $fetcher,
+            new DateTimeImmutable('2026-01-01T00:00:00Z'),
+        );
+        $updater->refresh();
+        $restarted = Updater::fromTrustedState(
+            $updater->getTrustedStateBytes(),
+            self::META_URL,
+            self::TARGET_URL,
+            $fetcher,
+            new DateTimeImmutable('2026-01-03T00:00:00Z'),
+        );
+        fact(static fn () => $restarted->refresh())->throws(ExpiredMetadataException::class);
+
+        $repo->timestampExpires = $repo->snapshotExpires = '2099-01-01T00:00:00Z';
+        $repo->timestampVersion = 1;
+        $this->publish($repo, $fetcher);
+        fact(static fn () => $restarted->refresh())->throws(BadVersionException::class);
+
+        $repo->timestampVersion = 3;
+        $repo->snapshotVersion++;
+        $this->publish($repo, $fetcher);
+        $restarted->refresh();
+        fact($restarted->getTargetInfo('trusted_root.json'))->notNull();
+    }
+
+    public function testRestoreRequiresCompleteVerifiedMetadata(): void
+    {
+        $repo = new RepoBuilder;
+        $fetcher = $this->publish($repo);
+        $updater = new Updater($repo->rootDoc(), self::META_URL, self::TARGET_URL, $fetcher);
+        fact(static fn () => $updater->getTrustedStateBytes())->throws(LogicException::class);
+        $updater->refresh();
+        $state = $updater->getTrustedStateBytes();
+        $restore = static fn (string $bytes) => Updater::fromTrustedState($bytes, self::META_URL, self::TARGET_URL, $fetcher);
+        fact(static fn () => $restore($updater->getTrustedRootBytes()))->throws(RepositoryException::class);
+
+        /** @var array<string, string> $saved */
+        $saved = json_decode($state, true, flags: JSON_THROW_ON_ERROR);
+        $saved['timestamp'] = $repo->timestampDoc(SigningKey::generate());
+        fact(static fn () => $restore(json_encode($saved, JSON_THROW_ON_ERROR)))->throws(UnsignedMetadataException::class);
+
+        $saved['timestamp'] = $repo->timestampDoc();
+        $saved['snapshot'] .= ' ';
+        fact(static fn () => $restore(json_encode($saved, JSON_THROW_ON_ERROR)))->throws(LengthOrHashMismatchException::class);
     }
 
     public function testRefreshAppliesRootRotation(): void

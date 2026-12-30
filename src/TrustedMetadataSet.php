@@ -7,6 +7,7 @@ namespace K2gl\Tuf;
 use K2gl\Tuf\Exception\BadVersionException;
 use K2gl\Tuf\Exception\ExpiredMetadataException;
 use K2gl\Tuf\Exception\RepositoryException;
+use K2gl\Tuf\Internal\Json;
 use K2gl\Tuf\Metadata\Metadata;
 use K2gl\Tuf\Metadata\Root;
 use K2gl\Tuf\Metadata\Snapshot;
@@ -45,6 +46,8 @@ final class TrustedMetadataSet
     private ?Snapshot $snapshot = null;
     private ?Timestamp $previousTimestamp = null;
     private ?Snapshot $previousSnapshot = null;
+    private ?string $timestampBytes = null;
+    private ?string $snapshotBytes = null;
 
     /** @var array<string, Targets> delegated role name => trusted targets ("targets" is the top role) */
     private array $targets = [];
@@ -57,12 +60,45 @@ final class TrustedMetadataSet
         $this->loadTrustedRoot($rootBytes);
     }
 
+    /**
+     * Restore the version history from a trusted local file. Even expired
+     * records constrain versions. Only a fresh update can authorize targets.
+     */
+    public static function fromTrustedState(string $trustedState, ?DateTimeImmutable $referenceTime = null): self
+    {
+        $state = Json::decodeObject($trustedState);
+        $set = new self(Json::string($state, 'root'), $referenceTime);
+        $set->timestampBytes = Json::string($state, 'timestamp');
+        $timestamp = $set->verifyTimestamp($set->timestampBytes);
+        $snapshotBytes = Json::string($state, 'snapshot');
+        $timestamp->snapshotMeta->verify($snapshotBytes);
+        $set->previousSnapshot = $set->verifySnapshot($snapshotBytes, $timestamp->snapshotMeta->version);
+        $set->previousTimestamp = $timestamp;
+
+        return $set;
+    }
+
+    /** Export the signed documents that establish the rollback checks for the next refresh. */
+    public function trustedStateBytes(): string
+    {
+        if ($this->targets() === null) {
+            throw new LogicException('Load top-level targets before exporting trusted state.');
+        }
+
+        return json_encode([
+            'root' => $this->rootBytes,
+            'timestamp' => $this->timestampBytes,
+            'snapshot' => $this->snapshotBytes,
+        ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+    }
+
     /** Begin a fresh workflow with the last root and rollback checks from the prior update. */
     public function nextRefresh(?DateTimeImmutable $referenceTime = null): self
     {
         $next = new self($this->rootBytes, $referenceTime);
         $next->previousTimestamp = $this->timestamp ?? $this->previousTimestamp;
         $next->previousSnapshot = $this->snapshot ?? $this->previousSnapshot;
+        $next->timestampBytes = $this->timestampBytes;
 
         return $next;
     }
@@ -136,6 +172,7 @@ final class TrustedMetadataSet
             if (array_diff($oldIds, $newIds) !== [] || array_diff($newIds, $oldIds) !== []) {
                 $this->previousTimestamp = null;
                 $this->previousSnapshot = null;
+                $this->timestampBytes = null;
 
                 break;
             }
@@ -161,14 +198,7 @@ final class TrustedMetadataSet
         if ($this->root->isExpired($this->referenceTime)) {
             throw new ExpiredMetadataException('Trusted root metadata is expired.');
         }
-        $metadata = Metadata::fromJson($timestampBytes);
-        $newTimestamp = $metadata->signed;
-
-        if (! $newTimestamp instanceof Timestamp) {
-            throw new RepositoryException('Expected timestamp metadata.');
-        }
-        $this->root->verifyDelegate('timestamp', $metadata);
-
+        $newTimestamp = $this->verifyTimestamp($timestampBytes);
         $trusted = $this->timestamp ?? $this->previousTimestamp;
 
         if ($trusted !== null) {
@@ -181,10 +211,13 @@ final class TrustedMetadataSet
             }
 
             if ($newTimestamp->version === $trusted->version) {
-                $newTimestamp = $trusted;
+                $this->timestamp = $trusted;
+
+                return $trusted;
             }
         }
         $this->timestamp = $newTimestamp;
+        $this->timestampBytes = $timestampBytes;
 
         return $newTimestamp;
     }
@@ -210,22 +243,7 @@ final class TrustedMetadataSet
         if (! $trusted) {
             $snapshotMeta->verify($snapshotBytes);
         }
-        $metadata = Metadata::fromJson($snapshotBytes);
-        $newSnapshot = $metadata->signed;
-
-        if (! $newSnapshot instanceof Snapshot) {
-            throw new RepositoryException('Expected snapshot metadata.');
-        }
-        $this->root->verifyDelegate('snapshot', $metadata);
-
-        if ($newSnapshot->version !== $snapshotMeta->version) {
-            throw new BadVersionException(\sprintf(
-                'Expected snapshot version %d, got %d.',
-                $snapshotMeta->version,
-                $newSnapshot->version,
-            ));
-        }
-
+        $newSnapshot = $this->verifySnapshot($snapshotBytes, $snapshotMeta->version);
         $priorSnapshot = $this->snapshot ?? $this->previousSnapshot;
 
         if ($priorSnapshot !== null) {
@@ -242,6 +260,7 @@ final class TrustedMetadataSet
             }
         }
         $this->snapshot = $newSnapshot;
+        $this->snapshotBytes = $snapshotBytes;
 
         return $newSnapshot;
     }
@@ -297,6 +316,40 @@ final class TrustedMetadataSet
         $this->targets[$roleName] = $newTargets;
 
         return $newTargets;
+    }
+
+    private function verifyTimestamp(string $bytes): Timestamp
+    {
+        $metadata = Metadata::fromJson($bytes);
+        $timestamp = $metadata->signed;
+
+        if (! $timestamp instanceof Timestamp) {
+            throw new RepositoryException('Expected timestamp metadata.');
+        }
+        $this->root->verifyDelegate('timestamp', $metadata);
+
+        return $timestamp;
+    }
+
+    private function verifySnapshot(string $bytes, int $version): Snapshot
+    {
+        $metadata = Metadata::fromJson($bytes);
+        $snapshot = $metadata->signed;
+
+        if (! $snapshot instanceof Snapshot) {
+            throw new RepositoryException('Expected snapshot metadata.');
+        }
+        $this->root->verifyDelegate('snapshot', $metadata);
+
+        if ($snapshot->version !== $version) {
+            throw new BadVersionException(\sprintf(
+                'Expected snapshot version %d, got %d.',
+                $version,
+                $snapshot->version,
+            ));
+        }
+
+        return $snapshot;
     }
 
     private function loadTrustedRoot(string $rootBytes): void
