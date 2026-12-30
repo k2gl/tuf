@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
 
 - Reject expired top-level and delegated targets metadata.
 - Preserve rollback checks across successive refreshes on the same `Updater`.
