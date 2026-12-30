@@ -115,18 +115,37 @@ it deliberately. Its own expiry is intentionally not enforced on load — the
 refresh immediately walks the root version chain to the latest — but every other
 piece of metadata must be current.
 
-## Persisting a rotated root
+## Preserving rollback protection across restarts
 
-If the repository has rotated its root since the copy you embedded, `refresh()`
-walks the version chain and trusts the newer one for that process — but the
-next process still starts from the old embedded `root.json` and has to walk
-the same chain again. Persist the latest trusted root after a successful
-refresh and load it next time instead of the embedded one:
+Reuse the same `Updater` for successive refreshes. To carry version history
+across processes, save the verified root, timestamp and snapshot together after
+each successful refresh. Start with your embedded root only on first use.
 
 ```php
+// On subsequent runs, read the last trusted state from protected local storage.
+$updater = Updater::fromTrustedState(
+    trustedState: $savedState,
+    metadataBaseUrl: $metadataUrl,
+    targetBaseUrl: $targetsUrl,
+    fetcher: $fetcher,
+);
 $updater->refresh();
-file_put_contents($localRootPath, $updater->getTrustedRootBytes());
+$stateToPersist = $updater->getTrustedStateBytes();
 ```
+
+The application owns storage. Protect each repository's state like the embedded
+root and [replace it atomically](docs/managing-trusted-root.md). Stop on a read,
+validation or write failure. Reverting to a previous file also reverts its
+version history. Restored versions constrain the next update even after the
+saved metadata expires. Always call `refresh()` before querying targets.
+
+## Persisting a rotated root
+
+`getTrustedRootBytes()` exports the latest verified root for applications
+that manage root rotation separately. A new client initialized with just
+that root starts without timestamp, snapshot or targets version history.
+When migrating from a root-only file, initialize once with the latest trusted
+root and save full state after the first successful update.
 
 ## Lower-level API
 

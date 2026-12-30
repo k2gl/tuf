@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.0
+
+- Reject expired top-level and delegated targets metadata.
+- Preserve rollback checks across successive refreshes on the same `Updater`.
+- Carry rollback checks across restarts with `Updater::getTrustedStateBytes()`
+  and `Updater::fromTrustedState()`. Applications that persist only the root
+  should migrate to saving the full state after each successful refresh.
+
+Thanks to Dickson Wu (SEAL & CertiK) for reporting both issues and co-authoring
+the regression tests for repeated refresh and targets expiry.
+
 ## 1.2.0
 
 - **Expose the trusted root's raw bytes.** `TrustedMetadataSet::rootBytes()` and
